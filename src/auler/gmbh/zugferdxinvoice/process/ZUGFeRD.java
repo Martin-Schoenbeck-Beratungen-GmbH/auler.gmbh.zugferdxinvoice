@@ -169,26 +169,18 @@ public class ZUGFeRD extends SvrProcess {
  		
     	}
 
-		@Override
-		public String getDescription() {
+    	@Override
+    	public String getDescription() {
+    	    MPaymentTerm paymentTerm = new MPaymentTerm(inv.getCtx(), inv.getC_PaymentTerm_ID(), inv.get_TrxName());
+    	    boolean usePaymentTermName = MSysConfig.getBooleanValue(
+    	            "ZUGFERD_USE_PAYMENT_TERM_NAME", false, Env.getAD_Client_ID(Env.getCtx()));
 
-			// TODO: 
-			// valid is to use description only
-			
-//			StringBuilder days = new StringBuilder(inv.getC_PaymentTerm().getDiscountDays());
-//			StringBuilder dpercent = new StringBuilder(inv.getC_PaymentTerm().getDiscount().toString());
-//			StringBuilder dbaseamt = new StringBuilder(inv.getGrandTotal().toString());
-			
-//			return "#SKONTO#TAGE=" + days + "#PROZENT=" + dpercent + "#BASISBETRAG=" + dbaseamt + "#";
-			
-	    	MPaymentTerm paymentTerm = new MPaymentTerm(inv.getCtx(), inv.getC_PaymentTerm_ID(), inv.get_TrxName());
-	    	boolean usePaymentTermName = MSysConfig.getBooleanValue("ZUGFERD_USE_PAYMENT_TERM_NAME", false, Env.getAD_Client_ID(Env.getCtx()));
-	    	
-	    	String field = usePaymentTermName ? "Name" : "Description";
-	    	String description = paymentTerm.get_Translation(field, language, false, true);
-	    	
-	    	return Optional.ofNullable(description).orElse("");
-		}
+    	    String field = usePaymentTermName ? "Name" : "Description";
+    	    String description = paymentTerm.get_Translation(field, language, false, true);
+
+    	    // Description empty -> null, so that the XML element is omitted (BT-20 is optional)
+    	    return (description == null || description.isBlank()) ? null : description;
+    	}
 		
 		@Override
 		public Date getDueDate() {
