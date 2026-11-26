@@ -84,6 +84,8 @@ public class ZUGFeRD extends SvrProcess {
 				c_BankAccount_ID = para.getParameterAsInt();
 			else if (para.getParameterName().equals("PAT_ReferenceNo"))
 				referenceNo = para.getParameterAsString();
+			else
+				paraInvoiceX.add(para); // passed on to the Jasper invoice report
 
 		}
 		
@@ -112,7 +114,8 @@ public class ZUGFeRD extends SvrProcess {
 	
 	// #2 Run printprocess
 	private void prepInvoice() throws Exception {
-		printfile = zugFerdGenerator.generateInvoicePDF();
+		printfile = zugFerdGenerator.generateInvoicePDF(
+				paraInvoiceX.toArray(new ProcessInfoParameter[0]), null);
     }	
 	
 	

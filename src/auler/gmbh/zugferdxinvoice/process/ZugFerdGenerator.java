@@ -29,6 +29,8 @@ import java.io.Serializable;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.adempiere.exceptions.AdempiereException;
 import org.compiere.model.MArchive;
@@ -57,12 +59,17 @@ import org.compiere.model.MTax;
 import org.compiere.model.MUOM;
 import org.compiere.model.MUser;
 import org.compiere.model.PrintInfo;
+import org.compiere.print.MPrintFormat;
 import org.compiere.print.ReportEngine;
+import org.compiere.process.ProcessInfo;
+import org.compiere.process.ProcessInfoParameter;
+import org.compiere.process.ServerProcessCtl;
 import org.compiere.tools.FileUtil;
 import org.compiere.util.CLogger;
 import org.compiere.util.DB;
 import org.compiere.util.Env;
 import org.compiere.util.Language;
+import org.compiere.util.Trx;
 import org.compiere.util.Util;
 import org.mustangproject.BankDetails;
 import org.mustangproject.Contact;
@@ -110,14 +117,127 @@ public class ZugFerdGenerator {
 	}
 
 	public File generateInvoicePDF() {
-		ReportEngine re = ReportEngine.get(Env.getCtx(), ReportEngine.INVOICE, invoice.getC_Invoice_ID());
-		if (re.getPrintFormat() != null && re.getPrintFormat().getLanguage() != null)
-			setLanguage(re.getPrintFormat().getLanguage().getAD_Language());
-		File pdfFile = re.getPDF();
+		return generateInvoicePDF(null, null);
+	}
+
+	/**
+	 * Create the invoice PDF.<br>
+	 * If the invoice print format is a Jasper report and additional parameters are given,
+	 * the Jasper process is started directly so that the parameters reach the report
+	 * ({@link ReportEngine#createPDF(File)} only passes AD_Language).
+	 * Otherwise the standard {@link ReportEngine#getPDF()} is used.
+	 * @param extraParams additional parameters for the Jasper process (may be null)
+	 * @param trxName transaction name (may be null)
+	 * @return PDF file
+	 */
+	public File generateInvoicePDF(ProcessInfoParameter[] extraParams, String trxName) {
+		ReportEngine re = ReportEngine.get(Env.getCtx(), ReportEngine.INVOICE, invoice.getC_Invoice_ID(), trxName);
+		if (re == null)
+			throw new AdempiereException("No print format found for invoice " + invoice.getDocumentNo());
+
+		MPrintFormat printFormat = re.getPrintFormat();
+		if (printFormat != null && printFormat.getLanguage() != null)
+			setLanguage(printFormat.getLanguage().getAD_Language());
+
+		List<ProcessInfoParameter> reportParams = getNonEmptyParameters(extraParams);
+
+		File pdfFile;
+		if (printFormat != null && printFormat.getJasperProcess_ID() > 0 && !reportParams.isEmpty()) {
+			pdfFile = runJasperProcess(printFormat, reportParams, trxName);
+		} else {
+			pdfFile = re.getPDF();
+		}
+
+		if (pdfFile == null || !pdfFile.exists())
+			throw new AdempiereException("Invoice PDF could not be created for invoice " + invoice.getDocumentNo());
 
 		log.info("PDF Created: " + pdfFile.getName());
 
 		return pdfFile;
+	}
+
+	/**
+	 * Remove parameters without value.<br>
+	 * The Jasper ReportStarter puts every ProcessInfoParameter into the report parameter map,
+	 * even with a null value. Jasper then uses null instead of the default value expression
+	 * of the report parameter (e.g. $P{RECORD_ID}), which can lead to an empty report.
+	 * Parameters read from AD_PInstance_Para are only added when they have a value,
+	 * so empty parameters are skipped here in the same way.
+	 * @param params parameters (may be null)
+	 * @return parameters with a value
+	 */
+	private List<ProcessInfoParameter> getNonEmptyParameters(ProcessInfoParameter[] params) {
+		List<ProcessInfoParameter> list = new ArrayList<ProcessInfoParameter>();
+		if (params == null)
+			return list;
+		for (ProcessInfoParameter para : params) {
+			if (para == null || Util.isEmpty(para.getParameterName()))
+				continue;
+			if (isEmptyValue(para.getParameter()) && isEmptyValue(para.getParameter_To()))
+				continue;
+			list.add(para);
+		}
+		return list;
+	}
+
+	private boolean isEmptyValue(Object value) {
+		return value == null || (value instanceof String && ((String) value).isEmpty());
+	}
+
+	/**
+	 * Run the Jasper process of the print format with AD_Language and the given parameters
+	 * @param printFormat Jasper print format
+	 * @param extraParams additional parameters (with values)
+	 * @param trxName transaction name
+	 * @return created PDF file
+	 */
+	private File runJasperProcess(MPrintFormat printFormat, List<ProcessInfoParameter> extraParams, String trxName) {
+		File pdfFile;
+		try {
+			pdfFile = File.createTempFile("Invoice_" + invoice.getC_Invoice_ID() + "_", ".pdf");
+			if (pdfFile.exists())
+				pdfFile.delete();
+		} catch (IOException e) {
+			throw new AdempiereException("Could not create temporary PDF file", e);
+		}
+
+		ProcessInfo pi = new ProcessInfo("", printFormat.getJasperProcess_ID(),
+				printFormat.getAD_Table_ID(), invoice.getC_Invoice_ID());
+
+		// AD_Language first, so that an explicitly passed AD_Language overrides it
+		List<ProcessInfoParameter> params = new ArrayList<ProcessInfoParameter>();
+		if (printFormat.getLanguage() != null && printFormat.getLanguage().getAD_Language() != null)
+			params.add(new ProcessInfoParameter("AD_Language", printFormat.getLanguage().getAD_Language(), null, null, null));
+		params.addAll(extraParams);
+		pi.setParameter(params.toArray(new ProcessInfoParameter[0]));
+		pi.setIsBatch(true);
+		pi.setPDFFileName(pdfFile.getAbsolutePath());
+		pi.setTransientObject(printFormat);
+
+		ServerProcessCtl.process(pi, (trxName == null ? null : Trx.get(trxName, false)), false);
+
+		if (pi.isError())
+			throw new AdempiereException("Jasper report failed: " + pi.getSummary());
+
+		File result = new File(pdfFile.getAbsolutePath());
+		if (!result.exists() && pi.getPDFReport() != null)
+			result = pi.getPDFReport();
+
+		return result;
+	}
+
+	/**
+	 * Get the Jasper process of the invoice print format
+	 * @param invoice invoice
+	 * @return AD_Process_ID of the Jasper process or 0 if the print format is not a Jasper report
+	 */
+	public static int getInvoiceJasperProcessID(MInvoice invoice) {
+		if (invoice == null || invoice.getC_Invoice_ID() <= 0)
+			return 0;
+		ReportEngine re = ReportEngine.get(Env.getCtx(), ReportEngine.INVOICE, invoice.getC_Invoice_ID());
+		if (re == null || re.getPrintFormat() == null)
+			return 0;
+		return re.getPrintFormat().getJasperProcess_ID();
 	}
 
 	public void setBank(int C_Bank_ID) {

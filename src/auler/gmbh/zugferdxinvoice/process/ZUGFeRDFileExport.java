@@ -1,6 +1,8 @@
 package auler.gmbh.zugferdxinvoice.process;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 import org.adempiere.exceptions.AdempiereException;
 import org.compiere.model.MBPartner;
@@ -11,6 +13,7 @@ import org.compiere.model.MSystem;
 import org.compiere.model.MUser;
 import org.compiere.model.Query;
 import org.compiere.process.ProcessInfo;
+import org.compiere.process.ProcessInfoParameter;
 import org.compiere.process.SvrProcess;
 import org.compiere.util.Env;
 import org.compiere.util.Msg;
@@ -21,11 +24,19 @@ import org.compiere.util.Util;
  * Return File by calling {@link org.compiere.process.ProcessInfo.getExportFile}
  */
 public class ZUGFeRDFileExport extends SvrProcess {
-	
-	
+
+	/** Parameters passed on to the Jasper invoice report */
+	private List<ProcessInfoParameter> paraInvoiceX = new ArrayList<ProcessInfoParameter>();
+
 	@Override
 	protected void prepare() {
-		
+		for (ProcessInfoParameter para : getParameter()) {
+			String name = para.getParameterName();
+			if (!"C_Bank_ID".equals(name)
+					&& !"C_BankAccount_ID".equals(name)
+					&& !"PAT_ReferenceNo".equals(name))
+				paraInvoiceX.add(para);
+		}
 	}
 
 	@Override
@@ -50,7 +61,8 @@ public class ZUGFeRDFileExport extends SvrProcess {
 		File printfile = null;
 		
 		if (!isXRechnung) 
-			printfile = zugFerdGenerator.generateInvoicePDF();
+			printfile = zugFerdGenerator.generateInvoicePDF(
+					paraInvoiceX.toArray(new ProcessInfoParameter[0]), null);
 		
     	boolean errorIfNotPosted = MSysConfig.getBooleanValue("ZUGFERD_ERROR_IF_NOT_POSTED", false, invoice.getAD_Client_ID(), invoice.getAD_Org_ID());
     	if(errorIfNotPosted && !invoice.isPosted())

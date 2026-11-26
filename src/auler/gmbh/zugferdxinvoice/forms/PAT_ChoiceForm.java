@@ -25,6 +25,8 @@
 
 package auler.gmbh.zugferdxinvoice.forms;
 
+import java.util.ArrayList;
+import java.util.List;
 
 import org.adempiere.webui.LayoutUtils;
 import org.adempiere.webui.adwindow.ADWindow;
@@ -46,12 +48,14 @@ import org.adempiere.webui.event.ValueChangeListener;
 import org.adempiere.webui.event.WTableModelEvent;
 import org.adempiere.webui.event.WTableModelListener;
 import org.adempiere.webui.panel.ADForm;
+import org.adempiere.webui.apps.ProcessParameterPanel;
 import org.adempiere.webui.panel.IFormController;
 import org.adempiere.webui.util.ZKUpdateUtil;
 import org.compiere.model.GridTab;
 import org.compiere.model.MBank;
 import org.compiere.model.MBankAccount;
 import org.compiere.model.MInvoice;
+import org.compiere.model.MPInstancePara;
 import org.compiere.model.MProcess;
 import org.compiere.process.ProcessInfo;
 import org.compiere.process.ProcessInfoParameter;
@@ -65,6 +69,7 @@ import org.zkoss.zk.ui.event.Events;
 import org.zkoss.zul.Messagebox;
 import org.zkoss.zul.Vbox;
 
+import auler.gmbh.zugferdxinvoice.process.ZugFerdGenerator;
 import auler.gmbh.zugferdxinvoice.utils.FileHelper;
 
 
@@ -92,14 +97,17 @@ WTableModelListener, ValueChangeListener {
 	private Listbox selectFileSource = new Listbox();
 	
 	private final String PROCESSNAME = "PAT_ZUGFeRD";
-	
+
 	private FileHelper fileHelper;
-	
+
+	/** Parameter panel of the Jasper process of the invoice print format (null if none) */
+	private ProcessParameterPanel jasperParameterPanel = null;
+
 	public PAT_ChoiceForm(AbstractADWindowContent panel, ADWindow window, GridTab tab) {
 
 		this.panel = panel;
 		this.parentTab = tab;
-		
+
 		fileHelper = new FileHelper(MInvoice.get(parentTab.getRecord_ID()));
 
 		this.show();
@@ -111,7 +119,8 @@ WTableModelListener, ValueChangeListener {
 
 		ZUGFeRDSelect = new Window();
 
-		ZKUpdateUtil.setWidth(ZUGFeRDSelect, "250px");
+		initJasperParameterPanel();
+		ZKUpdateUtil.setWidth(ZUGFeRDSelect, jasperParameterPanel != null ? "450px" : "250px");
 		ZUGFeRDSelect.setClosable(true);
 		ZUGFeRDSelect.setBorder("normal");
 		ZUGFeRDSelect.setStyle("position:absolute");
@@ -180,12 +189,61 @@ WTableModelListener, ValueChangeListener {
 		
 		vb.appendChild(grid);
 
+		if (jasperParameterPanel != null)
+			vb.appendChild(jasperParameterPanel);
+
 		LayoutUtils.addSclass("dialog-footer", confirmPanel);
 		confirmPanel.addActionListener(this);
 		vb.appendChild(confirmPanel);
 		
-		LayoutUtils.openPopupWindow(panel.getToolbar().getButton(tTTButton), ZUGFeRDSelect, "after_start");		
-		
+		LayoutUtils.openPopupWindow(panel.getToolbar().getButton(tTTButton), ZUGFeRDSelect, "after_start");
+
+	}
+
+	/**
+	 * Create the parameter panel for the Jasper process of the invoice print format.
+	 * The panel is only created if the print format is a Jasper report with parameters.
+	 */
+	private void initJasperParameterPanel() {
+		int jasperProcessID = ZugFerdGenerator.getInvoiceJasperProcessID(MInvoice.get(parentTab.getRecord_ID()));
+		if (jasperProcessID <= 0)
+			return;
+
+		ProcessInfo jasperPI = new ProcessInfo(MProcess.get(Env.getCtx(), jasperProcessID).getName(), jasperProcessID);
+		jasperPI.setRecord_ID(parentTab.getRecord_ID());
+		jasperPI.setRecord_UU(parentTab.getRecord_UU());
+
+		ProcessParameterPanel parameterPanel = new ProcessParameterPanel(parentTab.getWindowNo(), parentTab.getTabNo(), jasperPI);
+		if (parameterPanel.init())
+			jasperParameterPanel = parameterPanel;
+		else
+			parameterPanel.dispose();
+	}
+
+	/**
+	 * Read the values of the Jasper parameter panel as process parameters
+	 * @return parameters, empty if there is no parameter panel
+	 */
+	private List<ProcessInfoParameter> getJasperParameters() {
+		List<ProcessInfoParameter> list = new ArrayList<ProcessInfoParameter>();
+		if (jasperParameterPanel == null)
+			return list;
+
+		for (MPInstancePara para : jasperParameterPanel.getParameters()) {
+			Object value = para.getP_Date();
+			Object valueTo = para.getP_Date_To();
+			if (value == null && valueTo == null) {
+				// use get_Value: getP_Number() returns 0 instead of null
+				value = para.get_Value(MPInstancePara.COLUMNNAME_P_Number);
+				valueTo = para.get_Value(MPInstancePara.COLUMNNAME_P_Number_To);
+			}
+			if (value == null && valueTo == null) {
+				value = para.getP_String();
+				valueTo = para.getP_String_To();
+			}
+			list.add(new ProcessInfoParameter(para.getParameterName(), value, valueTo, para.getInfo(), para.getInfo_To()));
+		}
+		return list;
 	}
 
 	private String getDefaultReferenceNo() {
@@ -208,36 +266,49 @@ WTableModelListener, ValueChangeListener {
 		else if(event.getTarget().getId().equals(ConfirmPanel.A_OK)) {
 			
 			ListItem item = selectExportImport.getSelectedItem();
-			
-			if(item.getValue().equals(CREATE_OPTION))
-				createZUGFeRD();
-			else
+
+			if(item.getValue().equals(CREATE_OPTION)) {
+				if (!createZUGFeRD())
+					return; // keep the popup open, e.g. invalid report parameters
+			} else
 				viewZUGFeRD();
-			
+
 			ZUGFeRDSelect.onClose();
-			
+
 		} else if (Events.ON_SELECT.equals(event.getName())) { // Change Create/View value
 			if (selectExportImport.getSelectedIndex() == CREATE_OPTION) {
 				bankSelectorRow.setVisible(true);
 				referenceNoRow.setVisible(true);
 				fileSourceRow.setVisible(false);
+				if (jasperParameterPanel != null)
+					jasperParameterPanel.setVisible(true);
 			} else if (selectExportImport.getSelectedIndex() == VIEW_OPTION) {
 				bankSelectorRow.setVisible(false);
 				referenceNoRow.setVisible(false);
+				if (jasperParameterPanel != null)
+					jasperParameterPanel.setVisible(false);
 				populateFileSourceList();
 				fileSourceRow.setVisible(true);
 			}
 		}
 	}
 
-	void createZUGFeRD() {
-		
+	/**
+	 * Run the ZUGFeRD process
+	 * @return false if the report parameters are not valid (popup stays open)
+	 */
+	boolean createZUGFeRD() {
+
 		if(IsZUGFeRDCreated()) {
 			Messagebox.show(Msg.translate(Env.getCtx(), "PAT_ZugFerdExists"));
-			
-			return;
+
+			return true;
 		}
-		
+
+		// throws WrongValuesException (shown at the fields) if a mandatory parameter is missing
+		if (jasperParameterPanel != null && !jasperParameterPanel.validateParameters())
+			return false;
+
 		ProcessInfo pi = new ProcessInfo(Msg.translate(Env.getCtx(), "Create") + " ZUGFeRD", MProcess.getProcess_ID(PROCESSNAME, null));
 		pi.setRecord_UU(parentTab.getRecord_UU());
 		pi.setIsBatch(true);
@@ -251,9 +322,14 @@ WTableModelListener, ValueChangeListener {
 		ProcessInfoParameter parameterBankAccount = new ProcessInfoParameter("C_BankAccount_ID", MBankAccount.get(bankAccount_ID).getC_BankAccount_ID(), null, null, null);
 		ProcessInfoParameter parameterReferenceNo = new ProcessInfoParameter("PAT_ReferenceNo", referenceNo, null, null, null);
 		
-		ProcessInfoParameter[]  paraZUGFeRD = {parameterBank,parameterBankAccount,parameterReferenceNo};
-		
-		pi.setParameter(paraZUGFeRD);
+		List<ProcessInfoParameter> paraZUGFeRD = new ArrayList<ProcessInfoParameter>();
+		paraZUGFeRD.add(parameterBank);
+		paraZUGFeRD.add(parameterBankAccount);
+		paraZUGFeRD.add(parameterReferenceNo);
+		// parameters of the Jasper invoice report, passed on by the ZUGFeRD process
+		paraZUGFeRD.addAll(getJasperParameters());
+
+		pi.setParameter(paraZUGFeRD.toArray(new ProcessInfoParameter[0]));
 		pi.setRecord_ID(parentTab.getRecord_ID());
 
 		ServerProcessCtl.process(pi, null);
@@ -267,7 +343,7 @@ WTableModelListener, ValueChangeListener {
 		
 		parentTab.dataRefresh();
 
-		
+		return true;
 	}
 
 	
